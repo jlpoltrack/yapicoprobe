@@ -267,6 +267,7 @@ void target_writer_thread(void *ptr)
 
         len = xMessageBufferReceive(msgbuff_target_writer_thread, &uf2, sizeof(uf2), portMAX_DELAY);
         assert(len == 512);
+        (void)len;                                      // only checked by assert()
         transferred_bytes += uf2.payload_size;
 
 //        printf("target_writer_thread(0x%lx, %ld, %ld), %u\n", uf2.target_addr, uf2.block_no, uf2.num_blocks, len);

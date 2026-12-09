@@ -191,6 +191,8 @@ target_sources(${PROJECT} PRIVATE
         CMSIS_DAP/Firmware/Source/DAP_vendor.c
         CMSIS_DAP/Firmware/Source/SWO.c
 )
+# ARM's DAP.c declares an unused 'delay' in DAP_SWJ_Clock(); it's a submodule, so silence only that here
+set_source_files_properties(CMSIS_DAP/Firmware/Source/DAP.c PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)
 
 target_include_directories(${PROJECT} PRIVATE
         CMSIS_DAP/Firmware/Include

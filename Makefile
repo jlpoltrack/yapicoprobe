@@ -27,7 +27,7 @@ CMAKE_FLAGS += -DCMAKE_EXPORT_COMPILE_COMMANDS=1
 # regular board config
 #
 ifeq ($(PICO_BOARD),)
-    # pico|pico_w|pico_debug_probe|pico2
+    # pico|pico_w|pico_debug_probe|pico2|rp2040_zero
     PICO_BOARD := pico2
 endif
 
@@ -40,7 +40,7 @@ endif
 # board config for debuggEE
 #
 ifeq ($(PICO_BOARDEE),)
-    # pico|pico_w|pico_debug_probe|pico2
+    # pico|pico_w|pico_debug_probe|pico2|rp2040_zero
     PICO_BOARDEE := pico2
 endif
 

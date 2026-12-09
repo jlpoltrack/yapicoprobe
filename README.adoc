@@ -318,6 +318,30 @@ The Pico Debug Probe has four additional LEDs.  Assignment is as follows:
 ====
 
 
+#### RP2040-Zero
+
+The RP2040-Zero (`PICO_BOARD=rp2040_zero`) has a WS2812 RGB LED on GP16.  It blinks in the patterns
+above, and its colour shows the state:
+
+.RP2040-Zero LED Colours
+[%autowidth]
+[%header]
+|===
+| Colour | Indication
+
+| red    | no target found
+| yellow | target found, idle (RTT patterns)
+| blue   | CMSIS-DAP connected
+| purple | MSC (drag-n-drop) access to the target
+| white  | sigrok
+| green  | 30ms flicker on UART or RTT data from the target
+| cyan   | 30ms flicker on UART data to the target
+|===
+
+Pins are set in `include/probe-boards/rp2040_zero.h`.  If red and green are swapped on a clone, set
+`PROBE_LED_WS2812_GRB` to 0 there.
+
+
 ## Configuration
 
 [[runtime-configuration]]
@@ -564,7 +588,7 @@ make all
 make clean
 ----
 
-.Build sequence for a specific board [pico|pico_w|pico_debug_probe]
+.Build sequence for a specific board [pico|pico_w|pico_debug_probe|pico2|rp2040_zero]
 [source,bash]
 ----
 make clean-build

@@ -1,0 +1,21 @@
+;
+; WS2812 driver, 10 PIO cycles per bit (800 kHz bit rate at clk_sys / div).
+; Based on the pico-examples ws2812 program, SPDX-License-Identifier: BSD-3-Clause.
+;
+
+.program ws2812
+.side_set 1
+
+.define public T1 3
+.define public T2 3
+.define public T3 4
+
+.wrap_target
+bitloop:
+    out x, 1       side 0 [T3 - 1]  ; low phase, fetch next bit
+    jmp !x do_zero side 1 [T1 - 1]  ; high pulse start
+do_one:
+    jmp  bitloop   side 1 [T2 - 1]  ; long high for a 1
+do_zero:
+    nop            side 0 [T2 - 1]  ; short high for a 0
+.wrap

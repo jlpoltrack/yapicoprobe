@@ -2,7 +2,7 @@
 #
 # Parameters
 # ----------
-# - PICO_BOARD                   pico|pico_w|pico2|pico_debug_probe, default "pico"
+# - PICO_BOARD                   pico|pico_w|pico2|pico_debug_probe|rp2040_zero, default "pico"
 # - PICOPROBE_VERSION_MAJOR      major version number
 # - PICOPROBE_VERSION_MINOR      minor version number
 # - PICOPROBE_VERSION_PATCH      patch version number
@@ -453,6 +453,7 @@ endif()
 set(DBG_PIN_COUNT=4)
 
 pico_generate_pio_header(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/src/probe.pio)
+pico_generate_pio_header(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/src/ws2812.pio)
 
 target_include_directories(${PROJECT} PRIVATE src)
 

@@ -38,6 +38,12 @@
 #include "picoprobe_config.h"
 #include "led.h"
 
+#ifdef PROBE_LED_WS2812
+    #include "hardware/clocks.h"
+    #include "hardware/pio.h"
+    #include "ws2812.pio.h"
+#endif
+
 
 
 static TaskHandle_t task_led;
@@ -50,6 +56,117 @@ static bool           target_found;
 static unsigned       rtt_flash_cnt;
 static uint64_t       uart_data_trigger;
 static uint64_t       rtt_data_trigger;
+
+
+
+#ifdef PROBE_LED_WS2812
+    // Colour LED: the blink patterns of led_thread() keep their timing, the colour shows the state.
+    // Only the LED task writes the PIO FIFO; interrupts just stamp activity times.
+    #define WS2812_ACTIVITY_US   30000
+
+    static bool              ws2812_on;
+    static volatile uint32_t ws2812_target_tx_us;   // target -> probe (UART RX / RTT)
+    static volatile uint32_t ws2812_target_rx_us;   // probe -> target (UART TX)
+
+
+    static uint32_t ws2812_rgb(uint8_t r, uint8_t g, uint8_t b)
+    {
+        const uint32_t l = PROBE_LED_WS2812_LEVEL;
+
+        r = (r * l) / 255;
+        g = (g * l) / 255;
+        b = (b * l) / 255;
+    #if PROBE_LED_WS2812_GRB
+        return ((uint32_t)g << 24) | ((uint32_t)r << 16) | ((uint32_t)b << 8);
+    #else
+        return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8);
+    #endif
+    }   // ws2812_rgb
+
+
+    static uint32_t ws2812_colour(void)
+    {
+        uint32_t now = time_us_32();
+
+        if (now - ws2812_target_tx_us < WS2812_ACTIVITY_US) {
+            return ws2812_rgb(0, 255, 0);                      // green: data from target
+        }
+        if (now - ws2812_target_rx_us < WS2812_ACTIVITY_US) {
+            return ws2812_rgb(0, 255, 255);                    // cyan: data to target
+        }
+        if ( !ws2812_on) {
+            return 0;
+        }
+        if (sigrok_state == LS_SIGROK_WAIT  ||  sigrok_state == LS_SIGROK_RUNNING) {
+            return ws2812_rgb(255, 255, 255);                  // white: sigrok
+        }
+        if (dapv1_connected  ||  dapv2_connected) {
+            return ws2812_rgb(0, 0, 255);                      // blue: debugger connected
+        }
+        if ( !target_found) {
+            return ws2812_rgb(255, 0, 0);                      // red: no target
+        }
+        if (msc_connected) {
+            return ws2812_rgb(255, 0, 255);                    // purple: MSC flashing
+        }
+        return ws2812_rgb(255, 160, 0);                        // yellow: target found, idle
+    }   // ws2812_colour
+
+
+    static void ws2812_refresh(void)
+    {
+        static bool     initialized;
+        static uint32_t last_sys_hz;
+        static uint32_t last_grb = 0xffffffff;
+        uint32_t sys_hz = clock_get_hz(clk_sys);
+        uint32_t grb = ws2812_colour();
+
+        if ( !initialized) {
+            initialized = true;
+            pio_sm_claim(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM);
+            uint offset = pio_add_program(PROBE_LED_WS2812_PIO, &ws2812_program);
+            pio_sm_config c = ws2812_program_get_default_config(offset);
+
+            pio_gpio_init(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812);
+            pio_sm_set_consecutive_pindirs(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM, PROBE_LED_WS2812, 1, true);
+            sm_config_set_sideset_pins(&c, PROBE_LED_WS2812);
+            sm_config_set_out_shift(&c, false, true, 24);
+            sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+            pio_sm_init(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM, offset, &c);
+            pio_sm_set_enabled(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM, true);
+        }
+
+        // sys_clk can change at runtime (f_cpu setting), so the 800 kHz bit rate is recomputed
+        if (sys_hz != last_sys_hz) {
+            const uint32_t cycles_per_bit = ws2812_T1 + ws2812_T2 + ws2812_T3;
+            pio_sm_set_clkdiv(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM, (float)sys_hz / (800000 * cycles_per_bit));
+            last_sys_hz = sys_hz;
+            last_grb = 0xffffffff;
+        }
+
+        if (grb != last_grb  &&  !pio_sm_is_tx_fifo_full(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM)) {
+            pio_sm_put(PROBE_LED_WS2812_PIO, PROBE_LED_WS2812_SM, grb);
+            last_grb = grb;
+        }
+    }   // ws2812_refresh
+#endif
+
+
+
+static void led_delay(uint32_t ms)
+{
+#ifdef PROBE_LED_WS2812
+    // refresh every 10 ms so that UART/RTT activity shows without waiting for the blink pattern
+    while (ms > 0) {
+        uint32_t step = (ms > 10) ? 10 : ms;
+        vTaskDelay(pdMS_TO_TICKS(step));
+        ms -= step;
+        ws2812_refresh();
+    }
+#else
+    vTaskDelay(pdMS_TO_TICKS(ms));
+#endif
+}   // led_delay
 
 
 
@@ -82,6 +199,9 @@ static uint64_t       rtt_data_trigger;
     {
         timer_led_tx_off = xTimerCreate("led_tx_off", pdMS_TO_TICKS(5), pdFALSE, timer_led_tx_off_id, led_tx_off);
     }   // rx_data_from_target_init
+#elif defined(PROBE_LED_WS2812)
+    #define rx_data_from_target()       (ws2812_target_tx_us = time_us_32())
+    #define rx_data_from_target_init()
 #else
     #define rx_data_from_target()
     #define rx_data_from_target_init()
@@ -118,6 +238,9 @@ static uint64_t       rtt_data_trigger;
     {
         timer_led_rx_off = xTimerCreate("led_rx_off", pdMS_TO_TICKS(20), pdFALSE, timer_led_rx_off_id, led_rx_off);
     }   // tx_data_to_target_init
+#elif defined(PROBE_LED_WS2812)
+    #define tx_data_to_target()         (ws2812_target_rx_us = time_us_32())
+    #define tx_data_to_target_init()
 #else
     #define tx_data_to_target()
     #define tx_data_to_target_init()
@@ -129,6 +252,9 @@ static void led(uint8_t state)
 {
 #ifdef TARGET_BOARD_PICO_W
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, state);
+#elif defined(PROBE_LED_WS2812)
+    ws2812_on = state;
+    ws2812_refresh();
 #elif defined(PROBE_LED)
     static bool initialized;
 
@@ -149,63 +275,63 @@ void led_thread(void *ptr)
         if (sigrok_state == LS_SIGROK_WAIT) {
             // -> 10Hz negative flashing (flicker)
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(80));
+            led_delay(80);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(20));
+            led_delay(20);
         }
         else if (sigrok_state == LS_SIGROK_RUNNING) {
             // -> 10Hz flashing
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(20));
+            led_delay(20);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(80));
+            led_delay(80);
         }
         else if (dapv1_connected) {
             // -> LED on, off for 100ms once per second
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(900));
+            led_delay(900);
         }
         else if (dapv2_connected) {
             // -> LED on, off for 100ms twice per second
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(700));
+            led_delay(700);
         }
         else if ( !target_found) {
             // -> 5Hz blinking
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
         }
         else if (msc_connected) {
             // -> LED on, off for 100ms thrice per second
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            led_delay(100);
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(500));
+            led_delay(500);
         }
         else if (time_us_64() - uart_data_trigger < 5000000) {
             // -> slow flashing
             led(1);
-            vTaskDelay(pdMS_TO_TICKS(300));
+            led_delay(300);
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(700));
+            led_delay(700);
         }
         else {
             // -> LED off, flashes once per second for 20ms if no RTT control block found
@@ -217,12 +343,12 @@ void led_thread(void *ptr)
             }
             for (unsigned u = 0;  u < flash_cnt;  ++u) {
                 led(1);
-                vTaskDelay(pdMS_TO_TICKS(20));
+                led_delay(20);
                 led(0);
-                vTaskDelay(pdMS_TO_TICKS(230));
+                led_delay(230);
             }
             led(0);
-            vTaskDelay(pdMS_TO_TICKS(1000 - flash_cnt * 250));
+            led_delay(1000 - flash_cnt * 250);
         }
     }
 }   // led_thread
